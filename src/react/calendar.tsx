@@ -340,9 +340,9 @@ export function BSCalendar({
   const [bsYear, setBsYear] = useState(() => Math.min(Math.max(initial.year, Math.min(minY, maxY)), Math.max(minY, maxY)))
   const [bsMonth, setBsMonth] = useState(() => clampBSMonth(initial.month))
   const initialAD = useMemo(() => {
-    const date = initialDate ?? toAD(initial.year, initial.month, 1)
+    const date = initialDate ?? toAD(bsYear, bsMonth, 1)
     return civilYMD(date)
-  }, [initialDate, initial.year, initial.month])
+  }, [initialDate, bsYear, bsMonth])
   const [adYear, setAdYear] = useState(initialAD.year)
   const [adMonth, setAdMonth] = useState(initialAD.month - 1)
   const [selectedDate, setSelectedDate] = useState<Date | undefined>(propSelectedDate)
