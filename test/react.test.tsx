@@ -18,6 +18,24 @@ describe('BSCalendar', () => {
     expect(cells).toHaveLength(42)
   })
 
+  it('renders a Gregorian month and full-size AD dates in AD view', () => {
+    render(
+      <BSCalendar
+        view="ad"
+        language="both"
+        initialDate={new Date('2024-01-15T00:00:00.000Z')}
+      />,
+    )
+
+    expect(screen.getByText('January 2024')).toBeTruthy()
+    expect(screen.getByText('Sun')).toBeTruthy()
+    expect(screen.getByLabelText(/AD 2024-01-01/).firstElementChild?.getAttribute('style')).toContain('font-size: 12px')
+
+    fireEvent.click(screen.getByText('›'))
+    expect(screen.getByText('February 2024')).toBeTruthy()
+    expect(screen.getByLabelText(/AD 2024-02-29/)).toBeTruthy()
+  })
+
   it('disables AD dates listed in disabledDates (regression: BS/AD key mismatch)', () => {
     render(
       <BSCalendar
@@ -69,6 +87,16 @@ describe('BSCalendar', () => {
 })
 
 describe('BSDatePicker', () => {
+  it('switches to the selected date’s Gregorian month with full-size AD dates', () => {
+    render(<BSDatePicker mode="both" value={new Date('2024-01-15T00:00:00.000Z')} />)
+    fireEvent.click(screen.getByRole('textbox'))
+    fireEvent.click(screen.getByText('AD'))
+
+    expect(screen.getByText('January')).toBeTruthy()
+    expect(screen.getByText('2024')).toBeTruthy()
+    expect(screen.getByLabelText(/AD 2024-01-15/).firstElementChild?.getAttribute('style')).toContain('font-size: 12px')
+  })
+
   it('lets the user clear the input text', () => {
     render(<BSDatePicker value={new Date('2023-04-14T00:00:00.000Z')} />)
     const input = screen.getByRole('textbox') as HTMLInputElement

@@ -89,6 +89,8 @@ import { BSCalendar } from 'nepali-bs-calendar/react'
 />
 ```
 
+In `view="ad"`, the calendar follows Gregorian month boundaries and uses full-size AD day numbers. `view="both"` keeps the BS month grid and shows the corresponding AD dates alongside it.
+
 ### BSDatePicker — Date Input with Auto-Conversion
 
 ```tsx

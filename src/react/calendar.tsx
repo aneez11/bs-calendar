@@ -1,13 +1,13 @@
-import React, { useState, useCallback, useMemo, useEffect } from 'react'
+import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react'
 import { toBS, toAD } from '../core/convert'
 import { civilYMD, civilEpochDay } from '../core/epoch'
-import { getMonthGrid } from '../grid'
+import { getADMonthGrid, getMonthGrid, EN_MONTH_NAMES } from '../grid'
 import type { CalendarCell, ADCalendarCell } from '../grid'
 import { toDevanagariNumeralsIn, nepaliMonthName } from '../nepali'
 import { monthName } from '../format'
-import { formatBSDate } from '../format-date'
+import { formatADDate, formatBSDate } from '../format-date'
 import { clampBSMonth, clampBSYear } from '../validate'
-import { minYear, maxYear } from '../data/bs-data.generated'
+import { minYear, maxYear, monthLengths } from '../data/bs-data.generated'
 
 export type CalendarView = 'bs' | 'ad' | 'both'
 export type CalendarLanguage = 'nepali' | 'english' | 'both'
@@ -236,6 +236,19 @@ function cmpBS(a: { y: number; m: number; d: number }, b: { y: number; m: number
   return a.y !== b.y ? a.y - b.y : a.m !== b.m ? a.m - b.m : a.d - b.d
 }
 
+function bsMonthForADMonth(year: number, month: number): { year: number; month: number } | null {
+  const days = new Date(year, month + 1, 0).getDate()
+  for (let day = 1; day <= days; day++) {
+    try {
+      const bs = toBS(new Date(year, month, day))
+      return { year: bs.year, month: bs.month }
+    } catch {
+      // AD months outside the supported BS data range have no matching month.
+    }
+  }
+  return null
+}
+
 function resolveDateKey(dateStr: string, dateType?: 'ad' | 'bs'): string {
   if (dateType === 'bs') {
     const parts = dateStr.split('-')
@@ -326,10 +339,17 @@ export function BSCalendar({
 
   const [bsYear, setBsYear] = useState(() => Math.min(Math.max(initial.year, Math.min(minY, maxY)), Math.max(minY, maxY)))
   const [bsMonth, setBsMonth] = useState(() => clampBSMonth(initial.month))
+  const initialAD = useMemo(() => {
+    const date = initialDate ?? toAD(initial.year, initial.month, 1)
+    return civilYMD(date)
+  }, [initialDate, initial.year, initial.month])
+  const [adYear, setAdYear] = useState(initialAD.year)
+  const [adMonth, setAdMonth] = useState(initialAD.month - 1)
   const [selectedDate, setSelectedDate] = useState<Date | undefined>(propSelectedDate)
   const [hoveredCell, setHoveredCell] = useState<string | null>(null)
   const [monthPickerOpen, setMonthPickerOpen] = useState(false)
   const [yearPickerOpen, setYearPickerOpen] = useState(false)
+  const previousView = useRef(view)
 
   // Digit rendering: 'devanagari' transliterates every Latin digit in the UI.
   const num = useCallback((n: number | string) => (digits === 'devanagari' ? toDevanagariNumeralsIn(String(n)) : String(n)), [digits])
@@ -360,6 +380,26 @@ export function BSCalendar({
     return { todayEd: dayEpoch(today), minEd, maxEd, minBS, maxBS }
   }, [today, minBSYear, maxBSYear, minDate, maxDate])
 
+  const minADMonth = civilYMD(toAD(minY, 1, 1))
+  const maxADMonth = civilYMD(toAD(maxY, 12, monthLengths[String(maxY)]![11]!))
+
+  useEffect(() => {
+    if (previousView.current === view) return
+    const priorView = previousView.current
+    previousView.current = view
+    if (view === 'ad') {
+      const ad = civilYMD(selectedDate ?? today)
+      setAdYear(ad.year)
+      setAdMonth(ad.month - 1)
+    } else if (priorView === 'ad') {
+      const bs = bsMonthForADMonth(adYear, adMonth)
+      if (bs) {
+        setBsYear(bs.year)
+        setBsMonth(bs.month)
+      }
+    }
+  }, [view, adYear, adMonth, selectedDate, today])
+
   const disabledKeys = useMemo(() => {
     const set = new Set<string>()
     for (const d of disabledDates ?? []) set.add(dateToKey(d))
@@ -380,20 +420,43 @@ export function BSCalendar({
   }, [bounds, disablePast, disableFuture, disabledKeys])
 
   const bsGrid = useMemo(() => getMonthGrid(bsYear, bsMonth), [bsYear, bsMonth])
-  const adGrid = useMemo(() => {
-    // Derive the AD month cell-for-cell from the BS grid so both arrays always
-    // describe identical days (independent AD grids misalign at month edges).
-    return bsGrid.map(cell => {
-      const { year, month, day } = civilYMD(cell.adDate)
-      const cellDate = new Date(year, month - 1, day)
+  const adGrid = useMemo(() => getADMonthGrid(adYear, adMonth), [adYear, adMonth])
+  const bsAdGrid = useMemo(() => bsGrid.map(cell => {
+    const { year, month, day } = civilYMD(cell.adDate)
+    const date = new Date(year, month - 1, day)
+    return {
+      year, month: month - 1, day, date,
+      isOtherMonth: cell.isOtherMonth,
+      isToday: date.toDateString() === today.toDateString(),
+    }
+  }), [bsGrid, today])
+  const adViewGrid = useMemo(() => adGrid.map(adCell => {
+    try {
+      const bs = toBS(adCell.date)
       return {
-        year, month: month - 1, day,
-        date: cellDate,
-        isOtherMonth: cell.isOtherMonth,
-        isToday: cellDate.toDateString() === today.toDateString(),
+        bsYear: bs.year,
+        bsMonth: bs.month,
+        bsDay: bs.day,
+        bsKey: `${bs.year}-${String(bs.month).padStart(2, '0')}-${String(bs.day).padStart(2, '0')}`,
+        adDate: toAD(bs.year, bs.month, bs.day),
+        isOtherMonth: adCell.isOtherMonth,
+        isToday: adCell.isToday,
       }
-    })
-  }, [bsGrid, today])
+    } catch {
+      return {
+        bsYear: 0,
+        bsMonth: 1,
+        bsDay: 0,
+        bsKey: `AD-${adCell.year}-${String(adCell.month + 1).padStart(2, '0')}-${String(adCell.day).padStart(2, '0')}`,
+        adDate: adCell.date,
+        isOtherMonth: adCell.isOtherMonth,
+        isToday: adCell.isToday,
+        isOutOfRange: true,
+      }
+    }
+  }), [adGrid])
+  const displayGrid = view === 'ad' ? adViewGrid : bsGrid
+  const displayAdGrid = view === 'ad' ? adGrid : bsAdGrid
 
   const eventsByDate = useMemo(() => {
     const map = new Map<string, CalendarEvent[]>()
@@ -428,9 +491,9 @@ export function BSCalendar({
 
   const cellDataMap = useMemo(() => {
     const map = new Map<string, CellData>()
-    for (let i = 0; i < bsGrid.length; i++) {
-      const cell = bsGrid[i]!
-      const adC = adGrid[i]
+    for (let i = 0; i < displayGrid.length; i++) {
+      const cell = displayGrid[i]!
+      const adC = displayAdGrid[i]
       const adKey = dateToKey(cell.adDate)
       const cellEvents = eventsByDate.get(adKey) ?? []
       const cellHolidays = holidaysByDate.get(adKey) ?? []
@@ -446,7 +509,7 @@ export function BSCalendar({
       })
     }
     return map
-  }, [bsGrid, adGrid, eventsByDate, holidaysByDate, maxVisibleEvents, isDayDisabled])
+  }, [displayGrid, displayAdGrid, eventsByDate, holidaysByDate, maxVisibleEvents, isDayDisabled])
 
   const isTailwind = theme === 'tailwind'
 
@@ -474,8 +537,12 @@ export function BSCalendar({
     })
   }, [])
 
-  const canGoPrev = (bsMonth === 1 ? bsYear - 1 : bsYear) >= minY
-  const canGoNext = (bsMonth === 12 ? bsYear + 1 : bsYear) <= maxY
+  const canGoPrev = view === 'ad'
+    ? adYear > minADMonth.year || (adYear === minADMonth.year && adMonth > minADMonth.month - 1)
+    : (bsMonth === 1 ? bsYear - 1 : bsYear) >= minY
+  const canGoNext = view === 'ad'
+    ? adYear < maxADMonth.year || (adYear === maxADMonth.year && adMonth < maxADMonth.month - 1)
+    : (bsMonth === 12 ? bsYear + 1 : bsYear) <= maxY
 
   const handleDateSelect = useCallback((cell: CalendarCell) => {
     if (isDayDisabled(cell)) return // out of range, bounded, or explicitly disabled
@@ -493,9 +560,39 @@ export function BSCalendar({
     setYearPickerOpen(false)
   }, [bounds])
 
+  const jumpToADMonth = useCallback((year: number, month: number) => {
+    let targetYear = Math.min(Math.max(year, minADMonth.year), maxADMonth.year)
+    let targetMonth = month
+    if (targetYear === minADMonth.year) targetMonth = Math.max(targetMonth, minADMonth.month - 1)
+    if (targetYear === maxADMonth.year) targetMonth = Math.min(targetMonth, maxADMonth.month - 1)
+    setAdYear(targetYear)
+    setAdMonth(targetMonth)
+    const bs = bsMonthForADMonth(targetYear, targetMonth)
+    if (bs) {
+      setBsYear(bs.year)
+      setBsMonth(bs.month)
+    }
+    setMonthPickerOpen(false)
+    setYearPickerOpen(false)
+  }, [minADMonth.year, minADMonth.month, maxADMonth.year, maxADMonth.month])
+
   const handleMonthChange = useCallback((dir: 'prev' | 'next') => {
     if (dir === 'prev' && !canGoPrev) return
     if (dir === 'next' && !canGoNext) return
+    if (view === 'ad') {
+      const monthDate = new Date(adYear, adMonth + (dir === 'next' ? 1 : -1), 1)
+      const targetYear = monthDate.getFullYear()
+      const targetMonth = monthDate.getMonth()
+      setAdYear(targetYear)
+      setAdMonth(targetMonth)
+      const bs = bsMonthForADMonth(targetYear, targetMonth)
+      if (bs) {
+        setBsYear(bs.year)
+        setBsMonth(bs.month)
+        onMonthChange?.(bs.year, bs.month, targetYear, targetMonth)
+      }
+      return
+    }
     // Compute the target month up-front and report it with the change event —
     // the old code reported the *previous* month via a stale setTimeout.
     let targetYear = bsYear
@@ -511,11 +608,10 @@ export function BSCalendar({
     else nextMonth()
     const adFirst = toAD(targetYear, targetMonth, 1)
     onMonthChange?.(targetYear, targetMonth, adFirst.getFullYear(), adFirst.getMonth())
-  }, [prevMonth, nextMonth, onMonthChange, bsYear, bsMonth, canGoPrev, canGoNext])
+  }, [view, adYear, adMonth, onMonthChange, bsYear, bsMonth, canGoPrev, canGoNext, prevMonth, nextMonth])
 
   const renderWeekdays = useCallback(() => {
-    // Keep Nepali day headers; translate for non-Nepali language modes.
-    const names = language === 'english'
+    const names = view === 'ad' || language === 'english'
       ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
       : ['आइत', 'सोम', 'मङ्गल', 'बुध', 'बिहि', 'शुक्र', 'शनि']
     return names.map((d, i) => {
@@ -523,7 +619,7 @@ export function BSCalendar({
         : { style: styles.weekday }
       return <div key={i} {...props}>{d}</div>
     })
-  }, [cls, styles, isTailwind, language])
+  }, [cls, styles, isTailwind, language, view])
 
   const hasEventContent = events.length > 0 || holidays.length > 0
   const eventAreaHeight = !hasEventContent ? 0
@@ -586,7 +682,9 @@ export function BSCalendar({
             ‹
           </button>
           {renderHeader
-            ? renderHeader(monthName(bsMonth), String(bsYear), 'bs')
+            ? view === 'ad'
+              ? renderHeader(EN_MONTH_NAMES[adMonth]!, String(adYear), 'ad')
+              : renderHeader(monthName(bsMonth), String(bsYear), 'bs')
             : (
               <span style={{ position: 'relative', display: 'inline-flex', alignItems: 'baseline', gap: 6 }}>
                 {enableMonthPicker ? (
@@ -595,11 +693,13 @@ export function BSCalendar({
                     onClick={() => { setMonthPickerOpen(o => !o); setYearPickerOpen(false) }}
                     style={{ background: 'none', border: 'none', cursor: 'pointer', font: 'inherit', fontWeight: 'inherit', color: 'inherit', padding: 0 }}
                   >
-                    {language === 'nepali'
-                      ? nepaliMonthName(bsMonth)
-                      : language === 'both'
-                        ? `${monthName(bsMonth)} / ${nepaliMonthName(bsMonth)}`
-                        : monthName(bsMonth)}
+                    {view === 'ad'
+                      ? EN_MONTH_NAMES[adMonth]
+                      : language === 'nepali'
+                        ? nepaliMonthName(bsMonth)
+                        : language === 'both'
+                          ? `${monthName(bsMonth)} / ${nepaliMonthName(bsMonth)}`
+                          : monthName(bsMonth)}
                     <span style={{ fontSize: 9, marginLeft: 2 }}>▾</span>
                   </button>
                 ) : (
@@ -607,11 +707,13 @@ export function BSCalendar({
                     className={cls.monthYear || undefined}
                     style={theme === 'default' ? styles.monthYear as React.CSSProperties : undefined}
                   >
-                    {language === 'nepali'
-                      ? nepaliMonthName(bsMonth)
-                      : language === 'both'
-                        ? `${monthName(bsMonth)} ${num(bsYear)} / ${nepaliMonthName(bsMonth)}`
-                        : `${monthName(bsMonth)} ${num(bsYear)}`}
+                    {view === 'ad'
+                      ? `${EN_MONTH_NAMES[adMonth]} ${num(adYear)}`
+                      : language === 'nepali'
+                        ? nepaliMonthName(bsMonth)
+                        : language === 'both'
+                          ? `${monthName(bsMonth)} ${num(bsYear)} / ${nepaliMonthName(bsMonth)}`
+                          : `${monthName(bsMonth)} ${num(bsYear)}`}
                   </span>
                 )}
                 {enableYearPicker && (
@@ -620,40 +722,47 @@ export function BSCalendar({
                     onClick={() => { setYearPickerOpen(o => !o); setMonthPickerOpen(false) }}
                     style={{ background: 'none', border: 'none', cursor: 'pointer', font: 'inherit', fontWeight: 'inherit', color: 'inherit', padding: 0 }}
                   >
-                    {num(bsYear)}<span style={{ fontSize: 9, marginLeft: 2 }}>▾</span>
+                    {num(view === 'ad' ? adYear : bsYear)}<span style={{ fontSize: 9, marginLeft: 2 }}>▾</span>
                   </button>
                 )}
                 {monthPickerOpen && (
                   <div style={{ position: 'absolute', top: '100%', left: 0, zIndex: 30, background: '#fff', border: '1px solid #e5e7eb', borderRadius: 8, boxShadow: '0 4px 12px rgba(0,0,0,0.12)', padding: 6, display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 2, minWidth: 200 }}>
-                    {Array.from({ length: 12 }, (_, i) => i + 1).map(m => (
+                    {Array.from({ length: 12 }, (_, i) => view === 'ad' ? i : i + 1).map(m => (
                       <button
                         key={m}
                         type="button"
-                        onClick={() => jumpToMonth(bsYear, m)}
+                        onClick={() => view === 'ad' ? jumpToADMonth(adYear, m) : jumpToMonth(bsYear, m)}
                         style={{
-                          border: m === bsMonth ? '1px solid #2563eb' : '1px solid transparent',
-                          background: m === bsMonth ? '#eff6ff' : 'transparent',
+                          border: m === (view === 'ad' ? adMonth : bsMonth) ? '1px solid #2563eb' : '1px solid transparent',
+                          background: m === (view === 'ad' ? adMonth : bsMonth) ? '#eff6ff' : 'transparent',
                           borderRadius: 4, padding: '4px 6px', fontSize: 11, cursor: 'pointer',
-                          color: m === bsMonth ? '#2563eb' : '#374151', fontWeight: m === bsMonth ? 600 : 400,
+                          color: m === (view === 'ad' ? adMonth : bsMonth) ? '#2563eb' : '#374151',
+                          fontWeight: m === (view === 'ad' ? adMonth : bsMonth) ? 600 : 400,
                         }}
                       >
-                        {language === 'nepali' ? nepaliMonthName(m) : monthName(m)}
+                        {view === 'ad'
+                          ? EN_MONTH_NAMES[m]
+                          : language === 'nepali' ? nepaliMonthName(m) : monthName(m)}
                       </button>
                     ))}
                   </div>
                 )}
                 {yearPickerOpen && (
                   <div style={{ position: 'absolute', top: '100%', left: 0, zIndex: 30, background: '#fff', border: '1px solid #e5e7eb', borderRadius: 8, boxShadow: '0 4px 12px rgba(0,0,0,0.12)', padding: 6, maxHeight: 210, overflowY: 'auto', display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 2, minWidth: 190 }}>
-                    {Array.from({ length: bounds.maxBS.y - bounds.minBS.y + 1 }, (_, i) => bounds.minBS.y + i).map(y => (
+                    {Array.from(
+                      { length: view === 'ad' ? maxADMonth.year - minADMonth.year + 1 : bounds.maxBS.y - bounds.minBS.y + 1 },
+                      (_, i) => view === 'ad' ? minADMonth.year + i : bounds.minBS.y + i,
+                    ).map(y => (
                       <button
                         key={y}
                         type="button"
-                        onClick={() => jumpToMonth(y, bsMonth)}
+                        onClick={() => view === 'ad' ? jumpToADMonth(y, adMonth) : jumpToMonth(y, bsMonth)}
                         style={{
-                          border: y === bsYear ? '1px solid #2563eb' : '1px solid transparent',
-                          background: y === bsYear ? '#eff6ff' : 'transparent',
+                          border: y === (view === 'ad' ? adYear : bsYear) ? '1px solid #2563eb' : '1px solid transparent',
+                          background: y === (view === 'ad' ? adYear : bsYear) ? '#eff6ff' : 'transparent',
                           borderRadius: 4, padding: '3px 4px', fontSize: 11, cursor: 'pointer', fontFamily: 'monospace',
-                          color: y === bsYear ? '#2563eb' : '#374151', fontWeight: y === bsYear ? 600 : 400,
+                          color: y === (view === 'ad' ? adYear : bsYear) ? '#2563eb' : '#374151',
+                          fontWeight: y === (view === 'ad' ? adYear : bsYear) ? 600 : 400,
                         }}
                       >
                         {num(y)}
@@ -686,7 +795,7 @@ export function BSCalendar({
         className={cls.daysGrid || undefined}
         style={theme === 'default' ? styles.daysGrid as React.CSSProperties : undefined}
       >
-        {bsGrid.map((cell) => {
+        {displayGrid.map((cell) => {
           const data = cellDataMap.get(cell.bsKey)!
           const isHovered = hoveredCell === cell.bsKey
 
@@ -729,11 +838,12 @@ export function BSCalendar({
             )
           }
 
-          const dayNumber = dateFormat
+          const bsDayNumber = dateFormat
             ? num(formatBSDate(cell.adDate, dateFormat))
             : (language === 'nepali' || digits === 'devanagari' ? num(cell.bsDay) : String(cell.bsDay))
-          const showAd = view === 'both' || view === 'ad'
-          const showBs = view === 'both' || view === 'bs'
+          const adDayNumber = dateFormat
+            ? num(formatADDate(cell.adDate, dateFormat))
+            : num(civil.day)
 
           return (
             <div
@@ -742,20 +852,27 @@ export function BSCalendar({
               style={getCellStyle(data)}
               {...cellInteraction(data.disabled === true)}
             >
-              {showBs && (
+              {view === 'ad' ? (
                 <span
                   className={cls.bsNumber || undefined}
                   style={theme === 'default' ? styles.bsNumber as React.CSSProperties : undefined}
                 >
-                  {dayNumber}
+                  {adDayNumber}
+                </span>
+              ) : (
+                <span
+                  className={cls.bsNumber || undefined}
+                  style={theme === 'default' ? styles.bsNumber as React.CSSProperties : undefined}
+                >
+                  {bsDayNumber}
                 </span>
               )}
-              {showAd && (view === 'ad' || view === 'both') && (
+              {view === 'both' && (
                 <span
                   className={cls.adNumber || undefined}
                   style={theme === 'default' ? styles.adNumber as React.CSSProperties : undefined}
                 >
-                  {num(civilYMD(cell.adDate).day)}
+                  {adDayNumber}
                 </span>
               )}
 

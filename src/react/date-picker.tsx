@@ -440,7 +440,7 @@ export function BSDatePicker({
               view={activeMode === 'bs' ? 'bs' : 'ad'}
               language={language}
               theme={calendarTheme}
-              {...(selectedDate ? { selectedDate } : {})}
+              {...(selectedDate ? { selectedDate, initialDate: selectedDate } : {})}
               onDateSelect={handleDateSelect}
               showNavigation
               events={events}
